@@ -3,30 +3,52 @@ import { toast, showOverlay, keepSilentOverlay, hideOverlay } from './ui.js';
 import { storeLastFired, alreadyFired } from './schedule.js';
 import { openDB, readCachedTrack, cacheTrack, saveAudio } from './audio-cache.js';
 const audio=$('azanAudio');
-let playbackToken=0, activeTrackUrl=null, activeTrackKey=null;
-audio.src=AUDIO_PRESETS[state.audioPreset].url;
-audio.preload='auto';
+let playbackToken=0, activeTrackUrl=null, customReadVersion=0;
+let customReady=Promise.resolve();
+const seenPrayerEvents=new Set();
+audio.preload='none';
+audio.loop=false;
 function onPrayerStarts(p){
-  if(alreadyFired(p))return;
-  storeLastFired(p);
-  if(state.audioEnabled){
-    playAzan(p.name,false,p.time)
-  }else{
+  const id=p.day+'-'+p.key;
+  if(seenPrayerEvents.has(id))return;
+  seenPrayerEvents.add(id);
+  if(!state.audioEnabled){
     stopAzan();
     showOverlay(p.name,false,p.time);
     keepSilentOverlay(stopAzan);
-    toast('Waktu '+p.name+' telah tiba · suara belum diaktifkan')
+    toast('Waktu '+p.name+' telah tiba · suara belum diaktifkan');
+    return;
   }
+  // Claim the prayer before any asynchronous cache lookup or playback.
+  // A muted tab must not consume the claim belonging to an enabled tab.
+  const start=()=>{
+    if(!state.audioEnabled||alreadyFired(p))return;
+    storeLastFired(p);
+    return playAzan(p.name,false,p.time);
+  };
+  if(navigator.locks?.request){
+    // Serialize competing tabs; persist the claim before releasing the lock.
+    return navigator.locks.request('ruangsalat:azan:'+id,start)
+      .catch(err=>{
+        console.warn('Azan lock:',err);
+        return start();
+      });
+  }
+  return start();
+}
+function releaseAudio(){
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  if(activeTrackUrl)URL.revokeObjectURL(activeTrackUrl);
+  activeTrackUrl=null;
 }
 function stopAzan(){
   playbackToken++;
-  audio.pause();
-  try{
-    audio.currentTime=0
-  }catch{
-  }state.playing=false;
+  state.playing=false;
   state.demo=false;
-  hideOverlay()
+  releaseAudio();
+  hideOverlay();
 }
 async function activateAudio(){
   if(state.audioEnabled){
@@ -85,20 +107,19 @@ async function playAzan(name,demo,time=''){
   const token=playbackToken;
   showOverlay(name,demo,time);
   state.demo=demo;
-  const track=currentTrack(name);
   try{
-    const blob=state.customUrl?null:await readCachedTrack(track);
+    // Wait for the saved custom selection before choosing exactly one source.
+    await customReady;
     if(token!==playbackToken)return;
-    if(activeTrackKey!==track||(!activeTrackUrl&&blob)){
-      if(activeTrackUrl)URL.revokeObjectURL(activeTrackUrl);
-      activeTrackUrl=blob?URL.createObjectURL(blob):null;
-      activeTrackKey=track;
-    }
-    const src=activeTrackUrl||track;
-    if(audio.src!==src){
-      audio.src=src;
-      audio.load()
-    }
+    const custom=state.customUrl;
+    const track=currentTrack(name);
+    const blob=custom?null:await readCachedTrack(track);
+    if(token!==playbackToken)return;
+    // Custom file > IndexedDB cache > remote URL. Never switch an active
+    // recording when a download finishes or connectivity changes.
+    activeTrackUrl=blob?URL.createObjectURL(blob):null;
+    audio.src=activeTrackUrl||track;
+    audio.load();
     applyVolume();
     audio.muted=false;
     try{
@@ -110,23 +131,28 @@ async function playAzan(name,demo,time=''){
     await audio.play();
     if(token!==playbackToken)return;
     state.playing=true;
+    if(audio.ended)stopAzan();
   }catch(err){
     if(token!==playbackToken)return;
     console.warn('Audio tidak dapat diputar:',err);
     state.playing=false;
-    if(demo)hideOverlay();
+    releaseAudio();
+    if(demo)stopAzan();
     else keepSilentOverlay(stopAzan);
     toast('Audio gagal diputar. Cek koneksi atau pilih audio lokal di pengaturan.')
   }
 }
 audio.addEventListener('ended',()=>{
-  if(state.playing)stopAzan()
+  if(state.playing&&audio.ended)stopAzan()
 });
 audio.addEventListener('error',()=>{
-  if(state.playing){
+  if(state.playing&&audio.error){
     state.playing=false;
     if(state.demo)stopAzan();
-    else keepSilentOverlay(stopAzan);
+    else{
+      releaseAudio();
+      keepSilentOverlay(stopAzan);
+    }
     toast('Rekaman azan tidak dapat dimuat.')
   }
 });
@@ -166,6 +192,7 @@ async function warmAudio(){
   }
 }
 async function removeCustom(){
+  customReadVersion++;
   try{
     const db=await openDB();
     await new Promise((resolve,reject)=>{
@@ -184,6 +211,7 @@ async function removeCustom(){
 function setPreset(key){
   if(!AUDIO_PRESETS[key])return;
   stopAzan();
+  customReadVersion++;
   state.audioPreset=key;
   try{
     localStorage.setItem('ruangsalat:audioPreset:v2',key)
@@ -191,13 +219,11 @@ function setPreset(key){
   }
   if(state.customUrl)URL.revokeObjectURL(state.customUrl);
   state.customUrl=null;
-  audio.src=AUDIO_PRESETS[key].url;
-  audio.load();
-  activeTrackKey=null;
   reflectPreset();
   warmAudio();
 }
 async function loadCustom(){
+  const version=++customReadVersion;
   try{
     const db=await openDB();
     const data=await new Promise((resolve,reject)=>{
@@ -206,11 +232,10 @@ async function loadCustom(){
       req.onerror=()=>reject(req.error)
     });
     db.close();
+    if(version!==customReadVersion)return false;
     if(data?.blob){
       if(state.customUrl)URL.revokeObjectURL(state.customUrl);
       state.customUrl=URL.createObjectURL(data.blob);
-      audio.src=state.customUrl;
-      audio.load();
       reflectPreset();
       $('audioSource').textContent=data.name;
       return true
@@ -288,8 +313,8 @@ function initAudio() {
     if(e.key==='Escape'&&$('azanOverlay').classList.contains('visible'))stopAzan()
   });
   setSoundUi();
-  loadCustom().then(found => {
-    if (!found) warmAudio();
+  customReady=loadCustom().then(found => {
+    if (!found&&!state.customUrl) warmAudio();
   });
 }
 export { onPrayerStarts, warmAudio, initAudio };

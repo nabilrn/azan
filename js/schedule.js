@@ -175,7 +175,6 @@ function update(){
   }
   const today=state.schedules.get(day),tomorrow=state.schedules.get(nextDate(day));
   if(!today){
-    document.documentElement.dataset.nextPrayer='';
     $('nextPrayer').textContent='—';
     $('countdown').textContent='--:--:--';
     $('nextDescription').textContent='Jadwal Kota Jakarta belum tersedia';
@@ -189,9 +188,6 @@ function update(){
   changeSource('Jadwal '+today.source+' · Kota Jakarta (Jaksel) · WIB',true);
   const timeline=getTimeline(day,today);
   const upcoming=timeline.find(p=>p.ms>now)|| (tomorrow?getTimeline(nextDate(day),tomorrow)[0]:null);
-  // Use the alternate photo while waiting for Ashar or Maghrib.
-  const photoMode = ['ashar', 'maghrib'].includes(upcoming?.key) ? upcoming.key : '';
-  if(document.documentElement.dataset.nextPrayer!==photoMode)document.documentElement.dataset.nextPrayer=photoMode;
   const latest=[...timeline].reverse().find(p=>p.ms<=now);
   state.current=latest?.key||'';
   state.next=upcoming;
@@ -238,15 +234,22 @@ function update(){
     })
   }
 }
+// One claim per prayer and Jakarta date, independent of schedule provider/time.
+// Keep the latest day for each of the five prayers (bounded storage).
+const firedInMemory=new Map();
 function storeLastFired(p){
+  firedInMemory.set(p.key,p.day);
   try{
-    localStorage.setItem('ruangsalat:lastazan',p.day+'-'+p.key)
+    localStorage.setItem('ruangsalat:lastazan:'+p.key,p.day);
+    localStorage.setItem('ruangsalat:lastazan',p.day+'-'+p.key);
   }catch{
   }
 }
 function alreadyFired(p){
+  if(firedInMemory.get(p.key)===p.day)return true;
   try{
-    return localStorage.getItem('ruangsalat:lastazan')===p.day+'-'+p.key
+    return localStorage.getItem('ruangsalat:lastazan:'+p.key)===p.day||
+      localStorage.getItem('ruangsalat:lastazan')===p.day+'-'+p.key;
   }catch{
     return false
   }

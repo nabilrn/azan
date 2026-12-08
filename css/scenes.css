@@ -76,11 +76,12 @@ html[data-sky="rain"] .scene-sky[data-sky="rain"] { opacity: 1; }
 .scene-foreground-1 { opacity: 1; }
 .scene-foreground-2 { opacity: 0; }
 
-/* Preserve the established prayer-based photo selection. */
-html:is([data-next-prayer="ashar"], [data-next-prayer="maghrib"], [data-azan-active="true"]) .scene-foreground-1 {
+/* Version 1 is the dashboard for every prayer; version 2 is azan-only.
+   Closing the overlay restores version 1 immediately (with the crossfade). */
+html[data-azan-active="true"] .scene-foreground-1 {
   opacity: 0;
 }
-html:is([data-next-prayer="ashar"], [data-next-prayer="maghrib"], [data-azan-active="true"]) .scene-foreground-2 {
+html[data-azan-active="true"] .scene-foreground-2 {
   opacity: 1;
 }
 
